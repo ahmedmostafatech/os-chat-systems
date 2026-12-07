@@ -66,9 +66,16 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
-build/
+.clangd/
 out/
+
+# Local IDE settings and presets
 .vs/
 .vscode/
+.idea/
+CMakePresets.json
 CMakeUserPresets.json
 *.user
+*.suo
+*.sln
+*.vcxproj*
