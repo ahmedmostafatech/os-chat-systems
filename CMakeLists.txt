@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.16)
+project(os_chat_systems LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include_directories(${CMAKE_SOURCE_DIR}/common)
+
+# Each folder will get its own CMakeLists.txt when code is added.
+if(EXISTS "${CMAKE_SOURCE_DIR}/shm/CMakeLists.txt")
+    add_subdirectory(shm)
+endif()
+if(EXISTS "${CMAKE_SOURCE_DIR}/socket/CMakeLists.txt")
+    add_subdirectory(socket)
+endif()
+if(EXISTS "${CMAKE_SOURCE_DIR}/gui/CMakeLists.txt")
+    add_subdirectory(gui)
+endif()
