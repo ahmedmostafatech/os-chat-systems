@@ -1,88 +1,122 @@
-## Overview
+# تصميم التواصل عن طريق `Shared Memory`
 
-System B runs chat clients on the same Windows machine. The planned Win32 core maps one named memory block, `Local\oschat_shm`, shared by all participating processes. The Session Layer implements joining, leaving, broadcasting, and GUI callbacks through the core API.
+## الفكرة العامة
 
-A single shared queue cannot broadcast to multiple readers: popping removes a message, so only one reader would receive each queued item. Instead, each of the `MAX_USERS = 8` registry slots owns a circular mailbox with `MAILBOX_SIZE = 64` messages. To broadcast, the Session Layer takes a registry snapshot and pushes a copy into each intended recipient's mailbox. Every reader consumes its own mailbox independently. كل مستخدم ليه صندوقه، عشان الرسالة توصل لكل المستلمين.
+`System B` مخصص لمستخدمين على نفس جهاز `Windows`. التصميم النهائي هيستخدم `Win32 File Mapping` باسم `Local\oschat_shm`، وكل عملية هتشوف نفس البيانات المشتركة. طبقة `Session Layer` هتدير الدخول والخروج وتوزيع الرسايل من خلال واجهة `Sync Core`.
 
-The current implementation, `shm/mock_core.cpp`, provides this behavior inside one process using standard C++ synchronization. The Win32 mapping and named synchronization described below are the contract for the future `shm_core_win.cpp`; they are not implemented by the mock.
+التنفيذ الموجود دلوقتي هو `shm/mock_core.cpp`. ده بديل للتطوير بيشارك البيانات بين `Threads` جوه عملية واحدة باستخدام `std::mutex` و`std::condition_variable`. تشغيله في عمليتين منفصلتين مش هيعمل تواصل بينهم. تنفيذ `Win32` الحقيقي وطبقة `Session Layer` لسه هيتكتبوا.
 
-## Shared Memory Layout
+### ليه كل مستخدم ليه صندوق مستقل؟
 
-`shm/shm_core.h` defines the layout shared by both implementations:
+لو استخدمنا طابور واحد مشترك، أول قارئ يسحب رسالة هيشيلها من الطابور. باقي القراء مش هيلاقوها، وبالتالي الطابور لوحده مش هيحقق `Broadcast` لكل المستلمين.
 
-| Type | Contents and purpose |
+عشان كده اخترنا `Per-User Mailbox`: كل مكان في سجل المستخدمين ليه صندوق دائري مستقل من نوع `UserMailbox`. عندنا `MAX_USERS = 8`، وكل صندوق بيشيل لحد `MAILBOX_SIZE = 64` رسالة.
+
+وقت الإرسال، طبقة `Session Layer` هتاخد نسخة من قائمة المستخدمين، وتبعث نسخة من الرسالة لصندوق كل مستلم مطلوب. كل مستخدم بيسحب من صندوقه بترتيب `FIFO`، من غير ما يسحب رسالة تخص قارئ تاني. امتلاء صندوق واحد مش بيستهلك أماكن الصناديق التانية.
+
+## شكل البيانات جوه الذاكرة
+
+تعريفات البيانات موجودة في `shm/shm_core.h`، وتعريف الرسالة والثوابت المشتركة في `common/common.h`.
+
+| النوع | البيانات اللي جواه ودورها |
 |---|---|
-| `ChatMessage` | Fixed arrays `sender[32]` and `text[256]`, plus an `int64_t timestamp`; defined in `common/common.h`. |
-| `UserSlot` | `active`, the Windows process ID `pid`, and `username[MAX_USERNAME]`. The PID supports Session Layer crash checks. |
-| `UserMailbox` | `head` is the next write index, `tail` the next read index, followed by `buffer[MAILBOX_SIZE]`. Indices wrap modulo 64. |
-| `SharedChatBlock` | `magic`, `version`, `users[MAX_USERS]`, and `mailboxes[MAX_USERS]`. `SHM_MAGIC = 0x4F534348` identifies OSCH; `SHM_VERSION = 1` identifies this layout. |
+| `ChatMessage` | اسم المرسل في `sender[MAX_USERNAME]`، والنص في `text[MAX_MSG_LEN]`، ووقت الرسالة في `timestamp` من نوع `int64_t`. |
+| `UserSlot` | الحقل `active` بيحدد لو المكان مستخدم، و`pid` من نوع `uint32_t` بيحفظ رقم العملية، و`username[MAX_USERNAME]` بيحفظ اسم المستخدم. |
+| `UserMailbox` | الحقل `head` هو مكان الكتابة الجاية، و`tail` هو مكان القراءة الجاية، و`buffer[MAILBOX_SIZE]` بيحفظ الرسايل. المؤشرين بيلفوا لأول الصندوق بعد المكان رقم 63. |
+| `SharedChatBlock` | الحقلين `magic` و`version` للتحقق من التهيئة والتوافق، وبعدهم `users[MAX_USERS]` و`mailboxes[MAX_USERS]`. نفس رقم المكان بيربط المستخدم بصندوقه. |
 
-The mapped data must remain POD: fixed arrays and scalar fields only. Do not put `std::string`, `std::vector`, pointers, mutex objects, or process-local handles in it. Every process must use the same layout and compatible compiler settings. Occupancy is represented by the Win32 semaphore counts; the mock keeps equivalent counts outside the POD block.
+قيمة `SHM_MAGIC` هي `0x4F534348`، وقيمة `SHM_VERSION` هي 1. الحد `MAX_USERNAME` هو 32، وده يشمل مكان النهاية `null terminator`. الحد `MAX_MSG_LEN` هو 256. الحدود دي بالبايت، فالحرف العربي في `UTF-8` ممكن ياخد أكتر من بايت.
 
-The early memory budget is roughly 145 KB. With the usual Windows ABI and this exact layout, the more precise estimate is `sizeof(ChatMessage) = 296`, `sizeof(UserSlot) = 40`, `sizeof(UserMailbox) = 18,952`, and `sizeof(SharedChatBlock) = 151,944` bytes: about 148.4 KiB or 152 KB. Use the actual build's `sizeof(SharedChatBlock)` when creating the mapping; synchronization handles and kernel bookkeeping are additional.
+البيانات المشتركة لازم تفضل `POD`، اختصار `Plain Old Data`: حقول بسيطة ومصفوفات ثابتة ينفع كل عملية تقراها بنفس الشكل. منستخدمش جواها `std::string` أو `std::vector`، لأنهم ممكن يحتفظوا بمؤشرات لذاكرة خاصة بعملية واحدة. لنفس السبب منخزنش مؤشرات خام، أو كائنات `std::mutex`، أو قيم `HANDLE` خاصة بعملية جوه البلوك المشترك.
 
-## Semaphores / Mutexes
+كل العمليات لازم تستخدم نفس تعريفات البيانات وإعدادات متوافقة للـ`ABI` والمحاذاة. حجم الـ`File Mapping` يتحدد باستخدام `sizeof(SharedChatBlock)` من البناء الفعلي، عشان المسافات اللي بيضيفها المترجم بين الحقول ممكن تأثر على الحجم.
 
-These are the exact object names declared in `common/common.h`. `<i>` is the decimal slot index from 0 through 7; the `Local\` namespace scopes objects to the Windows session.
+عدد الرسايل الموجودة مش محفوظ كحقل في `UserMailbox`. في تنفيذ `Win32`، العدادات هتكون في عناصر `Semaphore`. في البديل الحالي، العدادات محفوظة خارج بلوك الـ`POD` جوه الحالة المحلية للعملية.
 
-| Object name | Type | Purpose and initial state |
+## التزامن ومنع تداخل العمليات
+
+الأسماء دي جاية من `common/common.h`. الرمز `<i>` بيتبدل برقم مكان المستخدم من 0 لحد 7. البادئة `Local\` بتخلي الأسماء مشتركة جوه نفس جلسة `Windows`، فالتصميم الحالي مخصص للعمليات اللي شغالة في نفس الجلسة.
+
+| الاسم | النوع | دوره والحالة الأولية |
 |---|---|---|
-| `Local\oschat_init_mutex` | Named mutex | Serializes opening/creating and initializing the mapping and related synchronization objects. |
-| `Local\oschat_reg_mutex` | Named mutex | Protects atomic registry add, remove, list, and slot metadata reads. |
-| `Local\oschat_empty_<i>` | Counting semaphore | Available mailbox entries; initial count 64, maximum 64. |
-| `Local\oschat_full_<i>` | Counting semaphore | Queued mailbox messages; initial count 0, maximum 64. |
-| `Local\oschat_mbox_<i>` | Named mutex | Protects that mailbox's head, tail, and message copies. |
+| `Local\oschat_init_mutex` | `Mutex` | ينظم إنشاء أو فتح الذاكرة وعناصر التزامن، ويمنع عمليتين من تهيئة نفس البيانات في نفس الوقت. |
+| `Local\oschat_reg_mutex` | `Mutex` | يحمي إضافة المستخدمين وحذفهم وقراءة بيانات السجل كعمليات متزامنة. |
+| `Local\oschat_empty_<i>` | `Semaphore` | يعد الأماكن الفاضية في صندوق المستخدم. بيبدأ بـ64، والحد الأقصى 64. |
+| `Local\oschat_full_<i>` | `Semaphore` | يعد الرسايل الجاهزة للقراءة. بيبدأ بصفر، والحد الأقصى 64. |
+| `Local\oschat_mbox_<i>` | `Mutex` | يحمي نسخ الرسايل وتحديث `head` و`tail` جوه الصندوق ده. |
 
-Inside the initialization mutex, call `CreateFileMapping` and first check that it succeeded. Capture `GetLastError()` immediately after that call: `GetLastError() != ERROR_ALREADY_EXISTS` identifies a newly created mapping. Only its creator zero-initializes the block and writes the magic/version. Processes opening an existing mapping verify its magic/version instead of clearing live users or messages.
+### تهيئة الذاكرة مرة واحدة
 
-A push waits for an empty entry, locks the mailbox, copies one message and advances `head`, then signals a full entry. A pop waits for a full entry, locks the mailbox, copies one message and advances `tail`, then signals an empty entry. The real core must coordinate registry changes and mailbox resets so in-flight operations cannot use a removed or reassigned slot. Establish a consistent lock order and never hold the registry mutex while waiting for mailbox capacity.
+تنفيذ `Win32` لازم يمسك `Local\oschat_init_mutex` قبل التهيئة. بعد استدعاء `CreateFileMapping`، يتأكد إن الإنشاء نجح ويحفظ نتيجة `GetLastError` فورًا. لو النتيجة `ERROR_ALREADY_EXISTS`، الذاكرة موجودة بالفعل ومينفعش تتصفر.
 
-## Core API Contract
+العملية اللي أنشأت الـ`Mapping` لأول مرة بس هي اللي بتصفر البيانات وبتكتب `magic` و`version`. أي عملية تفتح بلوك موجود لازم تتحقق منهم قبل الاستخدام، عشان متبوظش المستخدمين أو الرسايل الحالية.
 
-Abdelrahman owns the Sync Core (`feature/shm-core`); Ahmed owns the Session Layer (`feature/shm-session`). The Session Layer must use only these eight functions and must never touch raw mapped pointers, shared indices, synchronization handles, or semaphore counts.
+### الكتابة والقراءة
 
-| Function | Contract |
+الكتابة بتستنى مكان فاضي عن طريق `Local\oschat_empty_<i>`، وبعدها تمسك `Local\oschat_mbox_<i>`. تنسخ الرسالة، وتحرك `head`، وتسيب الـ`Mutex`، وبعدها تزود `Local\oschat_full_<i>`.
+
+القراءة بتستنى رسالة عن طريق `Local\oschat_full_<i>`، وبعدها تمسك `Local\oschat_mbox_<i>`. تنسخ الرسالة، وتحرك `tail`، وتسيب الـ`Mutex`، وبعدها تزود `Local\oschat_empty_<i>`.
+
+لازم ترتيب حجز الأقفال يبقى ثابت في التنفيذ الحقيقي. مينفعش العملية تفضل ماسكة `Local\oschat_reg_mutex` وهي مستنية مكان فاضي في صندوق. وكمان حذف مستخدم أو إعادة استخدام مكانه لازم يتنسق مع العمليات اللي لسه بتقرأ أو بتكتب، عشان العدادات والرسايل تفضل تخص نفس التسجيل.
+
+## تقسيم المسؤولية بين عبد الرحمن وأحمد
+
+عبد الرحمن مسؤول عن `Sync Core` في `shm_core`: إنشاء وفك الذاكرة، وإدارة السجل، وعناصر التزامن، والقراءة والكتابة الآمنة للصناديق. فرعه الأساسي للجزء ده هو `feature/shm-core`.
+
+أحمد مسؤول عن `Session Layer` في `shm_session`، وعن `SharedMemBackend` اللي هيطبق واجهة `ChatBackend`. الجزء ده هيدير الدخول والخروج، واختيار مستلمي الرسايل، و`Broadcast`، وخيط الاستقبال، وفحص العمليات، وإرسال `Callbacks` للواجهة. فرعه هو `feature/shm-session`. أحداث الواجهة لازم تتنقل لخيط الـ`GUI` قبل تحديثه.
+
+طبقة `Session Layer` هتستخدم دوال `Sync Core` بس. مش هتوصل مباشرة لمؤشرات الذاكرة المشتركة، أو المؤشرين `head` و`tail`، أو عدادات `Semaphore`، أو مقابض التزامن.
+
+### عقد الواجهة المشتركة
+
+| الدالة | مسؤوليتها |
 |---|---|
-| `core_init()` | Opens/creates the mapping and synchronization resources; returns whether initialization succeeded. |
-| `core_close()` | Releases the current process's mapping view and handles. The Session Layer should stop/join its worker threads before normal shutdown. |
-| `core_registry_add(username, pid)` | Atomically checks uniqueness, reserves a free slot, stores metadata, and resets its mailbox. Returns slot 0–7 or `-1` for failure. |
-| `core_registry_remove(slot)` | Deactivates the slot and resets its mailbox and synchronization state. |
-| `core_registry_list(out_names, out_slots)` | Copies a snapshot of active names and matching slot indices; returns count 0–8. Callers supply arrays with `MAX_USERS` entries. |
-| `core_registry_get_slot(slot, out_user)` | Copies metadata for an active slot; returns `false` if the slot is invalid or inactive. |
-| `core_mailbox_push(slot, msg, timeout_ms)` | Queues a message for an active recipient; returns `false` on failure, including a full-mailbox timeout. Default timeout is `SHM_PUSH_TIMEOUT_MS = 100` ms. |
-| `core_mailbox_pop(slot, out_msg, timeout_ms)` | Retrieves the next message in FIFO order. Returns `ShmPopResult::Success`, `Timeout`, or `Error`. Default timeout is `SHM_POP_TIMEOUT_MS = 250` ms. |
+| `core_init` | تجهز الحالة المشتركة. في التنفيذ الحقيقي هتفتح أو تنشئ الـ`Mapping` وعناصر التزامن. بترجع هل التهيئة نجحت. |
+| `core_close` | في التنفيذ الحقيقي بتقفل موارد العملية الحالية. لازم طبقة `Session Layer` توقف خيوطها وتستنى نهايتهم قبل الإغلاق الطبيعي. |
+| `core_registry_add` | تتحقق من الاسم وعدم تكراره، وتحجز مكان فاضي، وتحفظ `pid`، وتصفر صندوق المكان بشكل متزامن. بترجع رقم المكان من 0 لحد 7، أو `-1` عند الفشل. |
+| `core_registry_remove` | تلغي تفعيل المكان وتعيد حالة صندوقه والعدادات للوضع الفاضي. |
+| `core_registry_list` | تنسخ أسماء المستخدمين النشطين وأرقام أماكنهم، وترجع عددهم. المستدعي يجهز مصفوفتين بسعة `MAX_USERS`. |
+| `core_registry_get_slot` | تنسخ بيانات مستخدم نشط لمتغير المستدعي. بترجع `false` لو المكان غير صالح أو مش نشط. |
+| `core_mailbox_push` | تحاول تحط رسالة في صندوق مستلم نشط. بترجع `false` عند الفشل، ومنه انتهاء مهلة انتظار المكان الفاضي. |
+| `core_mailbox_pop` | تسحب الرسالة الجاية بترتيب `FIFO`. النتيجة بتكون `ShmPopResult::Success` أو `ShmPopResult::Timeout` أو `ShmPopResult::Error`. |
 
-Names are nonempty, null-terminated strings of at most `MAX_USERNAME - 1` bytes. The mock rejects invalid names, duplicate names, invalid slots, and operations before initialization. Failure does not overwrite output messages or metadata. The Session Layer is responsible for valid message contents and for deciding which recipients receive each broadcast.
+الاسم لازم يكون غير فاضي، وينتهي بـ`null terminator`، وطوله مايزدش عن `MAX_USERNAME - 1` بايت. البديل الحالي بيرفض الأسماء غير الصالحة والمكررة، وأرقام الأماكن الغلط، ومحاولات الاستخدام قبل التهيئة. فشل القراءة أو قراءة بيانات مكان مش بيكتب فوق قيمة الخرج. طبقة `Session Layer` مسؤولة عن صلاحية محتوى الرسالة وتحديد مين يستلمها.
 
-Registry snapshots can become stale immediately after copying: users may leave or slots may be reused. Core operations must recheck active state under synchronization. A slot index alone is not a permanent user identity; Session Layer routing and crash cleanup must account for reuse rather than assume an old snapshot still names the same user.
+نسخة قائمة المستخدمين ممكن تتغير صلاحيتها فور ما تتاخد: مستخدم يخرج، ومستخدم جديد ياخد نفس المكان. رقم المكان لوحده مش هوية دائمة، ولازم التعامل مع الإرسال والتنظيف يحسب حساب إعادة الاستخدام.
 
-## Full-buffer Policy & Crash Recovery
+## سياسة امتلاء الصندوق
 
-When a slow or frozen reader fills its 64-entry mailbox, `core_mailbox_push` waits at most the requested timeout for capacity; the default is 100 ms. On timeout, drop that message for that recipient and continue broadcasting to other recipients. Do not retry indefinitely or hold shared registry locks across the wait. Other readers can continue consuming their own mailboxes. Sequential broadcasting can still spend up to 100 ms per full recipient, so the policy bounds capacity waits rather than promising zero broadcast delay.
+سياسة `Full-buffer Policy` بتتعامل مع القارئ البطيء من غير انتظار مفتوح. القيمة الافتراضية `SHM_PUSH_TIMEOUT_MS` هي 100 مللي ثانية. لو الصندوق مليان، `core_mailbox_push` تستنى مكان فاضي لحد المهلة المطلوبة، ولو مفيش مكان ترجع `false`.
 
-A reader uses the 250 ms default pop timeout to periodically check its stop flag and shut down without an indefinite empty-mailbox wait.
+في الحالة دي، طبقة `Session Layer` هتتخطى الرسالة الجديدة للمستلم ده وتكمل لباقي المستلمين. ده مش بيمسح رسالة قديمة من الصندوق، ومش بيضمن إن كل مستلم هيستلم كل رسالة وقت الامتلاء. مفيش إعادة محاولة للأبد، ومفيش احتفاظ بقفل السجل أثناء الانتظار.
 
-The Session Layer periodically inspects active users for crashed processes:
+لو التوزيع بيحصل بالتتابع، كل صندوق مليان ممكن يستهلك مهلة انتظار لوحده. مهلة 100 مللي ثانية بتحد انتظار السعة لكل مستلم؛ مش ضمان إن عملية `Broadcast` كلها هتخلص في نفس المدة.
 
-1. Obtain a registry snapshot and the slot's PID through the core API.
-2. Call `OpenProcess(SYNCHRONIZE, FALSE, user.pid)`.
-3. If a valid handle returns, `WaitForSingleObject(hProc, 0) == WAIT_OBJECT_0` confirms that the process exited. Alternatively, open with the query rights required by `GetExitCodeProcess` and check for an exit code other than `STILL_ACTIVE`.
-4. Close the process handle. For a confirmed exited user that still owns that slot, call `core_registry_remove(slot)` to reclaim it and reset its mailbox.
+القيمة الافتراضية `SHM_POP_TIMEOUT_MS` هي 250 مللي ثانية. خيط الاستقبال يقدر يستغل انتهاء الانتظار عشان يراجع طلب التوقف، بدل ما يفضل مستني رسالة في صندوق فاضي للأبد.
 
-An `OpenProcess` failure alone does not prove a crash; access restrictions can also cause it. Coordinate cleanup with slot reuse so an old PID snapshot cannot remove a newly registered user. PID reuse is another reason to keep identity checks explicit. The fixed API does not provide an atomic compare-and-remove operation, so the real core and Session Layer must agree how registration and crash cleanup are coordinated before supporting concurrent slot replacement.
+## استعادة الأماكن بعد انهيار برنامج
 
-Registry reclamation does not itself repair every interrupted synchronization operation. The future Win32 core must handle abandoned mutex ownership and any semaphore/mailbox inconsistency caused by a process exiting mid-operation. The current mock cannot simulate process death or Windows kernel abandonment behavior.
+طبقة `Session Layer` هتعمل `Crash Recovery` بشكل دوري، باستخدام `PID` المحفوظ في `UserSlot`:
 
-## Notes
+1. تاخد قائمة المستخدمين وتقرأ بيانات كل مكان من خلال واجهة `Sync Core`.
+2. تستخدم `OpenProcess` بالصلاحية `SYNCHRONIZE` ورقم العملية المحفوظ.
+3. لو رجع مقبض صالح، تستخدم `WaitForSingleObject` بمهلة صفر. النتيجة `WAIT_OBJECT_0` بتأكد إن العملية انتهت، والنتيجة `WAIT_TIMEOUT` معناها إنها لسه شغالة. فشل الانتظار محتاج معالجة خطأ.
+4. تقفل المقبض باستخدام `CloseHandle`. لو خروج العملية اتأكد ولسه نفس التسجيل مالك المكان، يتم تحريره عن طريق `core_registry_remove` مع إعادة ضبط الصندوق.
 
-Windows releases a process's mapping views and handles when it exits. Each named kernel object is destroyed after its last handle/reference closes; a mapping's data disappears after its last view/reference is released. This automatic cleanup does not erase an abandoned active registry entry while other clients still hold the shared block, which is why Session Layer crash recovery is required.
+فشل `OpenProcess` لوحده مش دليل إن العملية ماتت؛ ممكن يكون بسبب الصلاحيات. وممكن `Windows` يعيد استخدام نفس `PID` لعملية جديدة، فلازم التحقق من الهوية يبقى جزء من تصميم التنظيف.
 
-Parallel development uses the same header with one implementation at a time:
+إعادة قراءة `pid` وبعدين الحذف في خطوتين مش بتلغي سباق إعادة استخدام المكان. الواجهة الحالية مفيهاش عملية ذرية تقارن هوية التسجيل وتحذفه في نفس الوقت. قبل تفعيل التنظيف المتزامن في التنفيذ الحقيقي، عبد الرحمن وأحمد لازم يتفقوا على تنسيق آمن يمنع حذف مستخدم جديد بسبب نسخة قديمة من بيانات مستخدم خرج.
 
-- Ahmed can build `chat_join`, `chat_leave`, `chat_broadcast`, `SharedMemBackend`, and a CLI simulation against `shm/mock_core.cpp` immediately. Run simulated clients as threads in one executable: separate mock processes do not share state.
-- The mock uses a process-local `SharedChatBlock`, `std::mutex`, and `std::condition_variable`. Initialization is idempotent within the process. Closing it resets mock state and wakes blocked operations; removing/reusing a slot invalidates old waiters. It is thread-safe, not process-safe.
-- For a simulation with multiple client threads, initialize the core once for the whole process. A single client's leave operation calls `core_registry_remove` for its slot; it must not call `core_close`, which resets every simulated client's state. Close the core only when the entire simulation shuts down.
-- Abdelrahman implements the real `shm_core_win.cpp` using named mappings, mutexes, and semaphores. That implementation must make the contract safe across Windows processes.
-- When the real core is ready, select it instead of `mock_core.cpp` in the relevant CMake target. Never link both implementations: they define the same eight symbols. The current root CMake file remains a skeleton.
+تحرير مكان المستخدم مش كفاية لو العملية انتهت في نص تحديث صندوق. تنفيذ `Win32` لازم يعالج `WAIT_ABANDONED` عند انتظار `Mutex`، ويتحقق من اتساق الصندوق وعدادات `Semaphore`. استلام قفل مهجور مش معناه إن البيانات سليمة تلقائيًا. البديل الحالي مش بيحاكي موت العمليات أو السلوك ده.
 
-الـ mock للتطوير بالتوازي جوه نفس البرنامج؛ تجربة أكتر من نافذة مستقلة تستنى نسخة Win32 الحقيقية.
+`Windows` بيقفل موارد العملية لما تنتهي. عناصر النظام المسماة بتختفي لما آخر مرجع ليها يتقفل، وبيانات الـ`Mapping` بتختفي لما آخر مرجع أو عرض للذاكرة يتحرر. لكن طول ما فيه عمليات تانية فاتحة الذاكرة، بيانات مستخدم انهار ممكن تفضل في السجل؛ عشان كده محتاجين تنظيف واضح.
+
+## التطوير بالتوازي وحدود البديل الحالي
+
+هدف `CMake` الحالي هو `shm_mock_core`، وده `Static Library` بيبني `shm/mock_core.cpp` ويرتبط بـ`common_headers` و`Threads::Threads`. البناء بيولد `build/compile_commands.json` عشان `clangd` يعرف إعدادات الملف. ده تجهيز للتطوير؛ مش برنامج دردشة قابل للتشغيل، ومش تنفيذ لطبقة `Session Layer`.
+
+أحمد يقدر بعد كده يطور طبقته على نفس واجهة `shm/shm_core.h`، ويجرب مستخدمين متعدّدين كخيوط جوه برنامج واحد. وعبد الرحمن يقدر يطور التنفيذ الحقيقي في `shm_core_win.cpp` بالتوازي. وقت الدمج، يتم اختيار تنفيذ واحد بس؛ ربط الملف الحقيقي والبديل مع بعض هيكرر تعريف نفس الدوال الثمانية.
+
+في محاكاة متعددة الخيوط، `core_init` تتعمل مرة على مستوى البرنامج. خروج مستخدم واحد يستخدم `core_registry_remove` لمكانه، لأن `core_close` في البديل الحالي بتصفر حالة كل المستخدمين وبتصحي العمليات المنتظرة. الإغلاق ده يتعمل لما المحاكاة كلها تخلص.
+
+البديل الحالي بيحمي الخيوط جوه عملية واحدة، وبيستخدم عداد تسجيل داخلي عشان الانتظار القديم مايكملش على مكان اتعاد استخدامه. ده بيساعد في تطوير الطبقات بالتوازي، لكن اختبار نوافذ مستقلة ومشاركة ذاكرة حقيقية لازم يستنى تنفيذ `Win32`.
