@@ -8,6 +8,8 @@
 
 اللغة: C++17 على Windows.
 
+الـ GUI بيستخدم **Dear ImGui (Win32 + DirectX 11)** — مكتبة خفيفة (~5 MB) مضمّنة مباشرة في `gui/third_party/imgui/`، ومش محتاجة تسطيب SDK تقيل بحجم 3 GB.
+
 ## الفريق
 | الاسم | الجزء |
 |---|---|
@@ -31,16 +33,30 @@ docs/     PROTOCOL.md + SHM_DESIGN.md + report/ + screenshots/
 
 ```
 
-## إزاي تبني المشروع (Build)
-محتاجين CMake، ولازم الفريق كله يستخدم نفس الـ compiler (MSVC أو MinGW، والفريق يتفق).
+## تجهيز البيئة وتشغيل C++ على VS Code (Setup & Build)
+الفريق كله موحّد على **Windows + VS Code + MinGW (GCC) + CMake + Dear ImGui** (مساحة خفيفة ~150 ميجا فقط، بدون الحاجة لتسطيب Qt):
 
-```
+1. **تسطيب الـ Compiler و CMake (خطوة واحدة في الـ Terminal):**
+   - افتح PowerShell أو CMD ونفّذ الأمر ده (بينزل `g++` و `CMake` و `Ninja` ويضيفهم للـ PATH تلقائياً):
+     ```powershell
+     winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT
+     ```
+   - اقفل الـ Terminal وافتحه تاني، واتأكد إنهم شغالين بأمر: `g++ --version` و `cmake --version`.
 
-cmake -S . -B build
-cmake --build build
+2. **تجهيز VS Code:**
+   - افتح فولدر المشروع في **VS Code**.
+   - نزّل إضافتين من تبويب Extensions (من Microsoft):
+     1. **C/C++**
+     2. **CMake Tools**
+   - اضغط `Ctrl+Shift+P` واكتب `CMake: Select a Kit` واختار **GCC (MinGW)**.
 
-```
-الـ `CMakeLists.txt` لسه skeleton، وكل جزء بيتضاف لما الكود يتكتب.
+3. **أوامر البناء (Build):**
+   ```bash
+   cmake -S . -B build -G Ninja
+   cmake --build build
+   ```
+
+(ملاحظة: الـ CMakeLists.txt لسه skeleton، وكل جزء بيتضاف لما الكود يتكتب).
 
 ## الـ Git workflow
 `feature branch` ← Pull Request على `dev` ← تجربة ← دمج `dev` في `main`.
