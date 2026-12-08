@@ -11,6 +11,7 @@ bool SharedMemBackend::connectToChat(const std::string& username,
                                      const std::string& host,
                                      uint16_t port)
 {
+    // Shared memory is local; keep these arguments to match ChatBackend.
     (void)host;
     (void)port;
 
@@ -54,6 +55,7 @@ void SharedMemBackend::disconnect()
         return;
     }
 
+    // Finish all reads and callbacks before changing the session state.
     if (reader_thread_.joinable()) {
         reader_thread_.join();
     }
@@ -69,6 +71,7 @@ void SharedMemBackend::readerLoop()
 {
     while (running_) {
         ChatMessage message{};
+        // The timeout lets an idle reader notice the stop request.
         const ShmPopResult result =
             chat_receive_next(message, SHM_POP_TIMEOUT_MS);
 
