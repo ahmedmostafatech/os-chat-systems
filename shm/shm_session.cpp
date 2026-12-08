@@ -99,12 +99,12 @@ void chat_reap_dead_users()
 // Initialize the core and register this session under the chosen name.
 bool chat_join(const std::string& username)
 {
-    if (!core_init()) {
+    if (username.empty() || username.size() >= MAX_USERNAME ||
+        username.find('\0') != std::string::npos || g_my_slot >= 0) {
         return false;
     }
 
-    if (username.empty() || username.size() >= MAX_USERNAME ||
-        username.find('\0') != std::string::npos || g_my_slot >= 0) {
+    if (!core_init()) {
         return false;
     }
 
@@ -112,6 +112,7 @@ bool chat_join(const std::string& username)
 
     const int slot = core_registry_add(username.c_str(), current_process_id());
     if (slot < 0) {
+        core_close();
         return false;
     }
 
@@ -146,6 +147,7 @@ void chat_leave()
     core_registry_remove(g_my_slot);
     g_my_slot = -1;
     g_my_username.clear();
+    core_close();
 }
 
 // Return the current list of names after cleaning up exited processes.
