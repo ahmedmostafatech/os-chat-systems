@@ -1,5 +1,7 @@
 #include "SharedMemBackend.h"
 
+#include "shm_session.h"
+
 SharedMemBackend::~SharedMemBackend()
 {
     disconnect();

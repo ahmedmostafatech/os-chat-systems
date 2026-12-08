@@ -1,7 +1,6 @@
 #pragma once
 
 #include "ChatBackend.h"
-#include "shm_session.h"
 
 #include <atomic>
 #include <string>
