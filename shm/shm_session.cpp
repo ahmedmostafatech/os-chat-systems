@@ -31,7 +31,7 @@ void copy_string(char* destination, std::size_t capacity, const std::string& val
         return;
     }
 
-    std::strncpy(destination, value.c_str(), capacity - 1);
+    strncpy(destination, value.c_str(), capacity - 1);
     destination[capacity - 1] = '\0';
 }
 

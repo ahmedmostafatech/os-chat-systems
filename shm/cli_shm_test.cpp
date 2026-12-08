@@ -121,13 +121,13 @@ bool run_auto_test()
 std::string format_time(int64_t timestamp)
 {
     const std::time_t message_time = static_cast<std::time_t>(timestamp);
-    const std::tm* local_time = std::localtime(&message_time);
+    const std::tm* local_time = localtime(&message_time);
     if (local_time == nullptr) {
         return "--:--";
     }
 
     char result[6]{};
-    if (std::strftime(result, sizeof(result), "%H:%M", local_time) == 0) {
+    if (strftime(result, sizeof(result), "%H:%M", local_time) == 0) {
         return "--:--";
     }
     return result;
