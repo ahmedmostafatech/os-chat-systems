@@ -1,4 +1,5 @@
 #include "SharedMemBackend.h"
+#include "common.h"
 
 #include <algorithm>
 #include <chrono>
