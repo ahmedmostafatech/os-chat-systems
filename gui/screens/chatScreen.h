@@ -1,20 +1,14 @@
 #pragma once
 
-#include <string>
-#include <vector>
-#include "modeScreen.h"
+#include "common.h"
 
+struct ChatState;
 
-struct ChatMessage {
-    std::string sender;
-    std::string text;
+struct ChatScreen {
+    enum class Action { None, Send, Disconnect };
+
+    char draft[MAX_MSG_LEN]{};
+    bool focusInput = true;
+
+    Action draw(const ChatState& state, const char* username);
 };
-
-
-
-bool DrawChatScreen(
-    ChatMode currentMode,
-    std::vector<ChatMessage>& messages,
-    std::string& outgoingMessage,
-    bool& sendClicked
-);

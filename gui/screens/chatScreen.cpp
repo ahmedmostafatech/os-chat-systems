@@ -1,58 +1,83 @@
 #include "chatScreen.h"
+
+#include "../chatClient.h"
 #include "imgui.h"
+
 #include <cstring>
+#include <ctime>
 
-bool DrawChatScreen(
-    ChatMode currentMode,
-    std::vector<ChatMessage>& messages,
-    std::string& outgoingMessage,
-    bool& sendClicked
-) {
-    bool stayOnChat = true;
-    sendClicked = false;
+namespace {
 
-    ImGui::Begin("OS Chat System - Chat");
+void drawMessage(const ChatMessage& message)
+{
+    const auto timestamp = static_cast<std::time_t>(message.timestamp);
+    char time[6] = "--:--";
+    if (const auto* local = std::localtime(&timestamp)) {
+        std::strftime(time, sizeof(time), "%H:%M", local);
+    }
 
-   
-    const char* modeLabel = (currentMode == ChatMode::Sockets)
-        ? "Mode: System A - Sockets"
-        : "Mode: System B - Shared Memory";
-    ImGui::Text("%s", modeLabel);
+    ImGui::TextDisabled("%s", time);
     ImGui::SameLine();
-    if (ImGui::Button("Back to Mode Select")) {
-        stayOnChat = false;
+    if (std::strcmp(message.sender, "System") == 0) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", message.text);
+        ImGui::PopStyleColor();
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.42f, 0.88f, 0.81f, 1.0f));
+        ImGui::TextWrapped("%s", message.sender);
+        ImGui::PopStyleColor();
+        ImGui::TextWrapped("%s", message.text);
+    }
+    ImGui::Spacing();
+}
+
+} // namespace
+
+ChatScreen::Action ChatScreen::draw(const ChatState& state, const char* username)
+{
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("OS Chat    /    Shared Memory");
+    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 120);
+    if (ImGui::Button("Disconnect", ImVec2(120, 0))) {
+        return Action::Disconnect;
     }
 
-    ImGui::Separator();
-
-    
-    float footerHeight = ImGui::GetFrameHeightWithSpacing() + 10.0f;
-    ImGui::BeginChild("MessagesRegion", ImVec2(0, -footerHeight), true);
-    for (const auto& msg : messages) {
-        ImGui::Text("[%s]: %s", msg.sender.c_str(), msg.text.c_str());
+    const float footer = ImGui::GetFrameHeightWithSpacing();
+    const float sidebar = 198.0f;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    ImGui::BeginChild("Messages", ImVec2(-sidebar - gap, -footer), ImGuiChildFlags_Borders);
+    const bool atBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f;
+    for (const auto& message : state.messages) {
+        drawMessage(message);
     }
-    ImGui::SetScrollHereY(1.0f);
+    if (atBottom && !state.messages.empty()) {
+        ImGui::SetScrollHereY(1.0f);
+    }
     ImGui::EndChild();
-     
-    char inputBuf[512];
-    std::strncpy(inputBuf, outgoingMessage.c_str(), sizeof(inputBuf));
-    inputBuf[sizeof(inputBuf) - 1] = '\0';
-
-    bool enterPressed = ImGui::InputText(
-        "##MessageInput",
-        inputBuf,
-        sizeof(inputBuf),
-        ImGuiInputTextFlags_EnterReturnsTrue
-    );
-    outgoingMessage = inputBuf;
 
     ImGui::SameLine();
-    if (ImGui::Button("Send") || enterPressed) {
-        if (!outgoingMessage.empty()) {
-            sendClicked = true;
+    ImGui::BeginChild("Users", ImVec2(0, -footer), ImGuiChildFlags_Borders);
+    ImGui::Text("Online (%zu)", state.users.size());
+    ImGui::Separator();
+    for (const auto& user : state.users) {
+        ImGui::TextWrapped("%s%s", user.c_str(), user == username ? " (you)" : "");
+    }
+    ImGui::EndChild();
+
+    const float buttonWidth = 90.0f;
+    ImGui::SetNextItemWidth(-buttonWidth - gap);
+    if (focusInput) {
+        ImGui::SetKeyboardFocusHere();
+        focusInput = false;
+    }
+    const bool enter = ImGui::InputTextWithHint("##Message", "Type a message", draft, sizeof(draft),
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if (ImGui::Button("Send", ImVec2(buttonWidth, 0)) || enter) {
+        focusInput = true;
+        if (draft[0] != '\0') {
+            return Action::Send;
         }
     }
-
-    ImGui::End();
-    return stayOnChat;
+    return Action::None;
 }

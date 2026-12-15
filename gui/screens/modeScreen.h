@@ -1,11 +1,12 @@
 #pragma once
 
+#include "common.h"
 
-enum class ChatMode
-{
-    Sockets,
-    SharedMemory
+#include <string>
+
+struct ModeScreen {
+    char username[MAX_USERNAME]{};
+    bool focusInput = true;
+
+    bool draw(const std::string& error);
 };
-
-
-bool DrawModeScreen(ChatMode& selectedMode);

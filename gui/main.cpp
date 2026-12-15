@@ -1,210 +1,223 @@
 #include <windows.h>
 #include <d3d11.h>
-#include <string>
-#include <vector>
+#include <wrl/client.h>
 
 #include "imgui.h"
-#include "backends/imgui_impl_win32.h"
 #include "backends/imgui_impl_dx11.h"
+#include "backends/imgui_impl_win32.h"
 
-#include "screens/modeScreen.h"
+#include "SharedMemBackend.h"
+#include "chatClient.h"
 #include "screens/chatScreen.h"
-#include "../common/ChatBackend.h"
-#include "../shm/SharedMemBackend.h"
+#include "screens/modeScreen.h"
+
 #include <memory>
-#include <mutex>
-#include <cstring>
 
-static ChatMessage MakeChatMessage(const char* sender, const std::string& text) {
-    ChatMessage msg{};
-    if (sender) {
-        std::strncpy(msg.sender, sender, MAX_USERNAME - 1);
-        msg.sender[MAX_USERNAME - 1] = '\0';
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+struct Graphics {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<IDXGISwapChain> swapChain;
+    ComPtr<ID3D11RenderTargetView> target;
+
+    bool createTarget()
+    {
+        ComPtr<ID3D11Texture2D> buffer;
+        return SUCCEEDED(swapChain->GetBuffer(0, IID_PPV_ARGS(buffer.GetAddressOf()))) &&
+               SUCCEEDED(device->CreateRenderTargetView(buffer.Get(), nullptr, target.GetAddressOf()));
     }
-    std::strncpy(msg.text, text.c_str(), MAX_MSG_LEN - 1);
-    msg.text[MAX_MSG_LEN - 1] = '\0';
-    msg.timestamp = 0;
-    return msg;
-}
 
-static ID3D11Device* g_pd3dDevice = nullptr;
-static ID3D11DeviceContext* g_pd3dDeviceContext = nullptr;
-static IDXGISwapChain* g_pSwapChain = nullptr;
-static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
+    bool init(HWND window)
+    {
+        DXGI_SWAP_CHAIN_DESC desc{};
+        desc.BufferCount = 2;
+        desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.OutputWindow = window;
+        desc.SampleDesc.Count = 1;
+        desc.Windowed = TRUE;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
 
-bool CreateDeviceD3D(HWND hWnd) {
-    DXGI_SWAP_CHAIN_DESC sd{};
-    sd.BufferCount = 2;
-    sd.BufferDesc.Width = 0;
-    sd.BufferDesc.Height = 0;
-    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferDesc.RefreshRate.Numerator = 60;
-    sd.BufferDesc.RefreshRate.Denominator = 1;
-    sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = hWnd;
-    sd.SampleDesc.Count = 1;
-    sd.SampleDesc.Quality = 0;
-    sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
-    D3D_FEATURE_LEVEL featureLevel;
-    const D3D_FEATURE_LEVEL featureLevelArray[2] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
-    HRESULT res = D3D11CreateDeviceAndSwapChain(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, featureLevelArray, 2,
-        D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext
-    );
-    if (res != S_OK) return false;
-
-    ID3D11Texture2D* pBackBuffer = nullptr;
-    g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&pBackBuffer));
-    if (pBackBuffer) {
-        g_pd3dDevice->CreateRenderTargetView(pBackBuffer, nullptr, &g_mainRenderTargetView);
-        pBackBuffer->Release();
-    }
-    return g_mainRenderTargetView != nullptr;
-}
-
-void CleanupRenderTarget() {
-    if (g_mainRenderTargetView) { g_mainRenderTargetView->Release(); g_mainRenderTargetView = nullptr; }
-}
-
-void CleanupDeviceD3D() {
-    CleanupRenderTarget();
-    if (g_pSwapChain) { g_pSwapChain->Release(); g_pSwapChain = nullptr; }
-    if (g_pd3dDeviceContext) { g_pd3dDeviceContext->Release(); g_pd3dDeviceContext = nullptr; }
-    if (g_pd3dDevice) { g_pd3dDevice->Release(); g_pd3dDevice = nullptr; }
-}
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
-
-LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) return true;
-    switch (msg) {
-    case WM_SIZE:
-        if (wParam != SIZE_MINIMIZED && g_pd3dDevice) {
-            CleanupRenderTarget();
-            g_pSwapChain->ResizeBuffers(0, (UINT)LOWORD(lParam), (UINT)HIWORD(lParam), DXGI_FORMAT_UNKNOWN, 0);
-            ID3D11Texture2D* pBackBuffer = nullptr;
-            g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&pBackBuffer));
-            if (pBackBuffer) {
-                g_pd3dDevice->CreateRenderTargetView(pBackBuffer, nullptr, &g_mainRenderTargetView);
-                pBackBuffer->Release();
+        for (auto driver : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) {
+            if (SUCCEEDED(D3D11CreateDeviceAndSwapChain(
+                    nullptr, driver, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &desc,
+                    swapChain.ReleaseAndGetAddressOf(), device.ReleaseAndGetAddressOf(),
+                    nullptr, context.ReleaseAndGetAddressOf()))) {
+                return createTarget();
             }
+        }
+        return false;
+    }
+
+    bool resize(UINT width, UINT height)
+    {
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        target.Reset();
+        return SUCCEEDED(swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0)) &&
+               createTarget();
+    }
+
+    bool present()
+    {
+        const float clearColor[] = {0.06f, 0.08f, 0.12f, 1.0f};
+        context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+        context->ClearRenderTargetView(target.Get(), clearColor);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        return SUCCEEDED(swapChain->Present(1, 0));
+    }
+};
+
+UINT resizeWidth = 0;
+UINT resizeHeight = 0;
+
+LRESULT CALLBACK WndProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (ImGui_ImplWin32_WndProcHandler(window, msg, wParam, lParam)) {
+        return 1;
+    }
+    switch (msg) {
+    case WM_GETMINMAXINFO:
+        reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = {560, 440};
+        return 0;
+    case WM_SIZE:
+        if (wParam != SIZE_MINIMIZED) {
+            resizeWidth = LOWORD(lParam);
+            resizeHeight = HIWORD(lParam);
         }
         return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
     }
-    return DefWindowProcW(hWnd, msg, wParam, lParam);
+    return DefWindowProcW(window, msg, wParam, lParam);
 }
 
-int main() {
-    WNDCLASSEXW wc{ sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, GetModuleHandleW(nullptr), nullptr, nullptr, nullptr, nullptr, L"OSChatGui", nullptr };
-    RegisterClassExW(&wc);
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"OS Chat System", WS_OVERLAPPEDWINDOW, 100, 100, 900, 600, nullptr, nullptr, wc.hInstance, nullptr);
+void configureUi()
+{
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.Fonts->AddFontDefaultVector();
+    ImGui::StyleColorsDark();
+    auto& style = ImGui::GetStyle();
+    style.FontSizeBase = 17.0f;
+    style.WindowPadding = ImVec2(20, 18);
+    style.FramePadding = ImVec2(12, 8);
+    style.ItemSpacing = ImVec2(12, 10);
+    style.FrameRounding = 5;
+    style.ChildRounding = 9;
+    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.06f, 0.08f, 0.12f, 1);
+    style.Colors[ImGuiCol_ChildBg] = ImVec4(0.09f, 0.12f, 0.17f, 1);
+    style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.65f, 0.73f, 0.82f, 1);
+    style.Colors[ImGuiCol_Button] = ImVec4(0.04f, 0.42f, 0.41f, 1);
+    style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.05f, 0.52f, 0.49f, 1);
+    style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.03f, 0.34f, 0.34f, 1);
+}
 
-    if (!CreateDeviceD3D(hwnd)) {
-        CleanupDeviceD3D();
-        UnregisterClassW(wc.lpszClassName, wc.hInstance);
+int runChat(HWND window, Graphics& graphics)
+{
+    ChatClient client(std::make_unique<SharedMemBackend>());
+    ModeScreen login;
+    ChatScreen chat;
+
+    for (;;) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                return 0;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        const ChatState& state = client.update();
+        if (IsIconic(window)) {
+            Sleep(50);
+            continue;
+        }
+        if (resizeWidth && resizeHeight) {
+            if (!graphics.resize(resizeWidth, resizeHeight)) {
+                return 1;
+            }
+            resizeWidth = resizeHeight = 0;
+        }
+
+        ImGui_ImplDX11_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+        ImGui::Begin("OS Chat", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        if (!state.connected) {
+            if (login.draw(state.error)) {
+                chat = {};
+                client.connect(login.username);
+            }
+        } else {
+            const auto action = chat.draw(state, login.username);
+            if (action == ChatScreen::Action::Disconnect) {
+                client.disconnect();
+            } else if (action == ChatScreen::Action::Send) {
+                client.send(chat.draft);
+                chat.draft[0] = '\0';
+            }
+        }
+        ImGui::End();
+        ImGui::Render();
+        if (!graphics.present()) {
+            return 1;
+        }
+    }
+}
+
+int runWindow(HWND window, int show)
+{
+    Graphics graphics;
+    if (!graphics.init(window)) {
         return 1;
     }
 
-    ShowWindow(hwnd, SW_SHOWDEFAULT);
-    UpdateWindow(hwnd);
-
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    ImGui::StyleColorsDark();
-
-    ImGui_ImplWin32_Init(hwnd);
-    ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
-
-    enum class AppScreen { ModeSelect, Chat };
-    AppScreen currentScreen = AppScreen::ModeSelect;
-    ChatMode selectedMode = ChatMode::Sockets;
-    std::vector<ChatMessage> messages;
-    std::string outgoingMessage;
-    bool sendClicked = false;
-    std::unique_ptr<ChatBackend> backend;
-std::mutex incomingMutex;
-std::vector<ChatMessage> incomingQueue;
-bool isConnected = false;
-
-    bool done = false;
-    while (!done) {
-        MSG msg;
-        while (PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-            if (msg.message == WM_QUIT) done = true;
+    configureUi();
+    int result = 1;
+    if (ImGui_ImplWin32_Init(window)) {
+        if (ImGui_ImplDX11_Init(graphics.device.Get(), graphics.context.Get())) {
+            ShowWindow(window, show);
+            UpdateWindow(window);
+            result = runChat(window, graphics);
+            ImGui_ImplDX11_Shutdown();
         }
-        if (done) break;
-        if (currentScreen == AppScreen::ModeSelect) {
-    if (DrawModeScreen(selectedMode)) {
-        messages.clear();
-        isConnected = false;
-        backend.reset();
-
-        if (selectedMode == ChatMode::SharedMemory) {
-            auto shm = std::make_unique<SharedMemBackend>();
-            shm->onMessageReceived = [&](const ChatMessage& msg) {
-                std::lock_guard<std::mutex> lock(incomingMutex);
-                incomingQueue.push_back(msg);
-            };
-            shm->onError = [&](const std::string& err) {
-                std::lock_guard<std::mutex> lock(incomingMutex);
-               incomingQueue.push_back(MakeChatMessage("System", err));
-            };
-            if (shm->connectToChat("Jana")) {
-                isConnected = true;
-            }
-            backend = std::move(shm);
-        }
-
-        currentScreen = AppScreen::Chat;
+        ImGui_ImplWin32_Shutdown();
     }
-} else {
-    {
-        std::lock_guard<std::mutex> lock(incomingMutex);
-        for (auto& m : incomingQueue) {
-            messages.push_back(m);
-        }
-        incomingQueue.clear();
-    }
-
-    bool stay = DrawChatScreen(selectedMode, messages, outgoingMessage, sendClicked);
-    if (sendClicked && !outgoingMessage.empty()) {
-        if (backend && isConnected && selectedMode == ChatMode::SharedMemory) {
-            backend->sendMessage(outgoingMessage);
-        }
-    messages.push_back(MakeChatMessage("Me", outgoingMessage));
-        outgoingMessage.clear();
-        sendClicked = false;
-    }
-    if (!stay) {
-        if (backend) {
-            backend->disconnect();
-            backend.reset();
-        }
-        isConnected = false;
-        currentScreen = AppScreen::ModeSelect;
-    }
+    ImGui::DestroyContext();
+    return result;
 }
 
-        ImGui::Render();
-        const float clear_color[4] = { 0.1f, 0.1f, 0.12f, 1.0f };
-        g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
-        g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_pSwapChain->Present(1, 0);
+} // namespace
+
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show)
+{
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = instance;
+    wc.lpszClassName = L"OSChatGui";
+    if (!RegisterClassW(&wc)) {
+        return 1;
     }
 
-    ImGui_ImplDX11_Shutdown();
-    ImGui_ImplWin32_Shutdown();
-    ImGui::DestroyContext();
-    CleanupDeviceD3D();
-    UnregisterClassW(wc.lpszClassName, wc.hInstance);
-    return 0;
+    HWND window = CreateWindowW(wc.lpszClassName, L"OS Chat System", WS_OVERLAPPEDWINDOW,
+                                CW_USEDEFAULT, CW_USEDEFAULT, 900, 600,
+                                nullptr, nullptr, instance, nullptr);
+    const int result = window ? runWindow(window, show) : 1;
+    if (IsWindow(window)) {
+        DestroyWindow(window);
+    }
+    UnregisterClassW(wc.lpszClassName, instance);
+    return result;
 }
