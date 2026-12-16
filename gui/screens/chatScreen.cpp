@@ -33,10 +33,10 @@ void drawMessage(const ChatMessage& message)
 
 } // namespace
 
-ChatScreen::Action ChatScreen::draw(const ChatState& state, const char* username)
+ChatScreen::Action ChatScreen::draw(const ChatState& state, const char* username, const char* systemName)
 {
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("OS Chat    /    Shared Memory");
+    ImGui::Text("OS Chat    /    %s", systemName);
     ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 120);
     if (ImGui::Button("Disconnect", ImVec2(120, 0))) {
         return Action::Disconnect;

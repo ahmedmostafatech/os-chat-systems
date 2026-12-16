@@ -21,7 +21,10 @@ public:
     explicit ChatClient(std::unique_ptr<ChatBackend> backend);
     ~ChatClient();
 
-    void connect(const std::string& username);
+    void setBackend(std::unique_ptr<ChatBackend> backend);
+    void connect(const std::string& username,
+                 const std::string& host = DEFAULT_HOST,
+                 uint16_t port = DEFAULT_PORT);
     void send(const std::string& text);
     void disconnect();
     const ChatState& update();
@@ -33,6 +36,8 @@ private:
         std::string error;
         bool disconnected = false;
     };
+
+    void bindCallbacks();
 
     ChatState state_;
     std::mutex mutex_;

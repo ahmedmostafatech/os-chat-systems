@@ -7,6 +7,7 @@
 #include "backends/imgui_impl_win32.h"
 
 #include "SharedMemBackend.h"
+#include "SocketBackend.h"
 #include "chatClient.h"
 #include "screens/chatScreen.h"
 #include "screens/modeScreen.h"
@@ -82,7 +83,7 @@ LRESULT CALLBACK WndProc(HWND window, UINT msg, WPARAM wParam, LPARAM lParam)
     }
     switch (msg) {
     case WM_GETMINMAXINFO:
-        reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = {560, 440};
+        reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = {560, 520};
         return 0;
     case WM_SIZE:
         if (wParam != SIZE_MINIMIZED) {
@@ -156,10 +157,17 @@ int runChat(HWND window, Graphics& graphics)
         if (!state.connected) {
             if (login.draw(state.error)) {
                 chat = {};
-                client.connect(login.username);
+                if (login.mode == ModeScreen::Mode::Sockets) {
+                    client.setBackend(std::make_unique<SocketBackend>());
+                    client.connect(login.username, login.host, static_cast<uint16_t>(login.port));
+                } else {
+                    client.setBackend(std::make_unique<SharedMemBackend>());
+                    client.connect(login.username);
+                }
             }
         } else {
-            const auto action = chat.draw(state, login.username);
+            const auto action = chat.draw(state, login.username,
+                                          login.mode == ModeScreen::Mode::Sockets ? "Sockets" : "Shared Memory");
             if (action == ChatScreen::Action::Disconnect) {
                 client.disconnect();
             } else if (action == ChatScreen::Action::Send) {

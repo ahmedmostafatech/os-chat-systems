@@ -19,4 +19,4 @@ add_executable(chat_gui WIN32
     screens/modeScreen.cpp
     screens/chatScreen.cpp
 )
-target_link_libraries(chat_gui PRIVATE shm_core chat_imgui d3d11 dxgi)
+target_link_libraries(chat_gui PRIVATE shm_core socket_backend chat_imgui d3d11 dxgi)
